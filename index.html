@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>プラズマ CRTスキャンライン ピクセルアート Canvas</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0d0d0d; }
+  canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+  .crt-wrap { position: relative; }
+  #overlay { position: absolute; top: 0; left: 0; pointer-events: none; }
+  input[type=range] { accent-color: #22d3ee; }
+</style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center p-4 gap-4">
+  <h1 class="text-2xl font-bold text-cyan-400">プラズマ CRT スキャンライン</h1>
+
+  <div class="crt-wrap shadow-lg shadow-cyan-900/60" style="border:2px solid #164e63; border-radius:4px;">
+    <canvas id="canvas" width="480" height="320"></canvas>
+    <canvas id="overlay" width="480" height="320"></canvas>
+  </div>
+
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 w-full max-w-2xl text-cyan-200 text-sm">
+    <div class="flex flex-col gap-1">
+      <label for="pixelSlider">ピクセルサイズ: <span id="pixelVal">3</span>px</label>
+      <input type="range" id="pixelSlider" min="1" max="8" step="1" value="3" class="w-full">
+    </div>
+    <div class="flex flex-col gap-1">
+      <label for="speedSlider">速度: <span id="speedVal">1.0</span>x</label>
+      <input type="range" id="speedSlider" min="0.1" max="4" step="0.1" value="1.0" class="w-full">
+    </div>
+    <div class="flex flex-col gap-1">
+      <label for="hueSlider">色相オフセット: <span id="hueVal">0</span>°</label>
+      <input type="range" id="hueSlider" min="0" max="360" step="1" value="0" class="w-full">
+    </div>
+    <div class="flex flex-col gap-1">
+      <label for="scanSlider">スキャンライン: <span id="scanVal">0.35</span></label>
+      <input type="range" id="scanSlider" min="0" max="0.7" step="0.05" value="0.35" class="w-full">
+    </div>
+  </div>
+
+  <div class="flex gap-4 text-xs">
+    <label class="flex items-center gap-2 text-cyan-300 cursor-pointer">
+      <input type="checkbox" id="glowCheck" checked class="accent-cyan-400"> グロウ
+    </label>
+    <label class="flex items-center gap-2 text-cyan-300 cursor-pointer">
+      <input type="checkbox" id="scanCheck" checked class="accent-cyan-400"> スキャンライン
+    </label>
+    <span class="text-gray-500">FPS: <span id="fpsDisplay">--</span></span>
+  </div>
+
+<script>
+function escapeHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+const canvas = document.getElementById('canvas');
+const overlay = document.getElementById('overlay');
+const ctx = canvas.getContext('2d');
+const octx = overlay.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+
+let pixelSize = 3;
+let speed = 1.0;
+let hueOffset = 0;
+let scanOpacity = 0.35;
+let glowEnabled = true;
+let scanEnabled = true;
+let t = 0;
+
+document.getElementById('pixelSlider').addEventListener('input', e => {
+  pixelSize = parseInt(e.target.value);
+  document.getElementById('pixelVal').textContent = pixelSize;
+  buildScanlines();
+});
+document.getElementById('speedSlider').addEventListener('input', e => {
+  speed = parseFloat(e.target.value);
+  document.getElementById('speedVal').textContent = speed.toFixed(1);
+});
+document.getElementById('hueSlider').addEventListener('input', e => {
+  hueOffset = parseInt(e.target.value);
+  document.getElementById('hueVal').textContent = hueOffset;
+});
+document.getElementById('scanSlider').addEventListener('input', e => {
+  scanOpacity = parseFloat(e.target.value);
+  document.getElementById('scanVal').textContent = scanOpacity.toFixed(2);
+  buildScanlines();
+});
+document.getElementById('glowCheck').addEventListener('change', e => {
+  glowEnabled = e.target.checked;
+  canvas.style.filter = glowEnabled ? 'blur(1px)' : 'none';
+  applyGlow();
+});
+document.getElementById('scanCheck').addEventListener('change', e => {
+  scanEnabled = e.target.checked;
+  buildScanlines();
+});
+
+function applyGlow() {
+  canvas.style.filter = glowEnabled ? 'blur(1px) brightness(1.15)' : 'none';
+}
+applyGlow();
+
+function buildScanlines() {
+  octx.clearRect(0, 0, W, H);
+  if (!scanEnabled) return;
+  const lineH = Math.max(2, pixelSize);
+  octx.fillStyle = `rgba(0,0,0,${scanOpacity})`;
+  for (let y = 0; y < H; y += lineH) {
+    octx.fillRect(0, y, W, Math.max(1, Math.floor(lineH * 0.5)));
+  }
+}
+buildScanlines();
+
+// Pre-compute grid dimensions
+function getGrid() {
+  const cols = Math.ceil(W / pixelSize);
+  const rows = Math.ceil(H / pixelSize);
+  return { cols, rows };
+}
+
+let frameCount = 0;
+let fpsTime = 0;
+let lastTs = 0;
+
+function loop(ts) {
+  const dt = (ts - lastTs) / 1000;
+  lastTs = ts;
+  t += dt * speed;
+
+  const { cols, rows } = getGrid();
+  const imageData = ctx.createImageData(W, H);
+  const data = imageData.data;
+
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const cx = col * pixelSize + pixelSize / 2;
+      const cy = row * pixelSize + pixelSize / 2;
+      const nx = cx / 32;
+      const ny = cy / 32;
+
+      // classic plasma formula
+      const v = Math.sin(nx + t)
+              + Math.sin(ny + t)
+              + Math.sin((nx + ny) / 2 + t)
+              + Math.sin(Math.sqrt(nx * nx + ny * ny) + t * 1.2);
+
+      // map -4..4 to 0..360
+      const hue = ((v / 8 + 0.5) * 360 + hueOffset) % 360;
+      const [r, g, b] = hslToRgb(hue / 360, 0.85, 0.55);
+
+      // fill pixel block
+      for (let py = 0; py < pixelSize && row * pixelSize + py < H; py++) {
+        for (let px = 0; px < pixelSize && col * pixelSize + px < W; px++) {
+          const idx = ((row * pixelSize + py) * W + (col * pixelSize + px)) * 4;
+          data[idx] = r;
+          data[idx+1] = g;
+          data[idx+2] = b;
+          data[idx+3] = 255;
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+
+  frameCount++;
+  if (ts - fpsTime > 1000) {
+    document.getElementById('fpsDisplay').textContent = frameCount;
+    frameCount = 0;
+    fpsTime = ts;
+  }
+
+  requestAnimationFrame(loop);
+}
+
+function hslToRgb(h, s, l) {
+  let r, g, b;
+  if (s === 0) { r = g = b = l; }
+  else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = hue2rgb(p, q, h + 1/3);
+    g = hue2rgb(p, q, h);
+    b = hue2rgb(p, q, h - 1/3);
+  }
+  return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+}
+function hue2rgb(p, q, t) {
+  if (t < 0) t += 1;
+  if (t > 1) t -= 1;
+  if (t < 1/6) return p + (q - p) * 6 * t;
+  if (t < 1/2) return q;
+  if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+  return p;
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
